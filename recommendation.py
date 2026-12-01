@@ -1,4 +1,4 @@
-"""Rank the 30-destination CSV against group preferences + real city distance."""
+"""Rank the 50-destination CSV against group preferences + real city distance."""
 import pandas as pd
 from pathlib import Path
 import distance
@@ -22,7 +22,7 @@ def rank(group: dict, top_n: int = 5) -> list:
       food (str: 'veg'/'non-veg'/'any'), max_travel_hours (float),
       season (str e.g. 'winter'), family (bool),
       starting_cities (list[str]), transport_mode (str)
-    Returns top_n dicts: name, score, reasons[], transit{}, row{}.
+    Returns top_n dicts strictly within max_travel_hours (or closest fallback if none fit).
     """
     df = load()
     raw_interests = group.get("interests", [])
@@ -39,13 +39,14 @@ def rank(group: dict, top_n: int = 5) -> list:
     starting_cities = group.get("starting_cities") or ([group["starting_city"]] if group.get("starting_city") else ["Bangalore"])
     transport_mode = str(group.get("transport_mode", "Auto") or "Auto")
 
-    results = []
+    within_limit = []
+    over_limit = []
+
     for _, row in df.iterrows():
         score = 0.0
         reasons = []
         dest_name = str(row["name"])
 
-        # Real distance & transit time from squad's starting city(ies)
         row_dict = row.to_dict()
         transit = distance.group_transit_summary(
             starting_cities, dest_name, transport_mode, budget_cap,
@@ -53,13 +54,13 @@ def rank(group: dict, top_n: int = 5) -> list:
         )
         th = float(transit["avg_hours"])
         km = transit["avg_km"]
+        fits_transit = th <= max_travel
 
         # 1. Interests: up to 40 pts
         offered = _split(row["interests"])
         hit = gi & offered
         if gi:
-            s = (len(hit) / max(len(gi), 1)) * 40.0
-            score += s
+            score += (len(hit) / max(len(gi), 1)) * 40.0
             if hit:
                 reasons.append(f"matches {', '.join(sorted(hit))}")
         else:
@@ -75,15 +76,13 @@ def rank(group: dict, top_n: int = 5) -> list:
             score += max(0.0, 25.0 * (1.0 - diff / budget_cap))
 
         # 3. Distance / Travel time: up to 15 pts
-        if th <= max_travel:
-            # Slightly prefer closer spots within the cap
-            closeness_bonus = max(0.0, 2.0 * (1.0 - th / max(max_travel, 1.0)))
-            score += 13.0 + closeness_bonus
+        if fits_transit:
+            # Reward shorter trips within the chosen max transit cap
+            score += 15.0 * (1.0 - 0.5 * (th / max(max_travel, 1.0)))
             if km:
                 reasons.append(f"{km} km · ~{th}h by {transit['recommended_mode']}")
         else:
-            score += max(0.0, 13.0 - (th - max_travel))
-            reasons.append(f"far ({km} km · ~{th}h)" if km else "long travel — consider flight")
+            reasons.append(f"over {int(max_travel)}h cap ({km} km · ~{th}h)" if km else f"over {int(max_travel)}h cap (~{th}h)")
 
         # 4. Food fit: up to 10 pts
         f = str(row["food_suitability"]).lower()
@@ -111,14 +110,25 @@ def rank(group: dict, top_n: int = 5) -> list:
         row_dict["distance_km"] = km
         row_dict["est_travel_hours"] = th
         row_dict["recommended_mode"] = transit["recommended_mode"]
+        row_dict["within_transit_limit"] = fits_transit
 
-        results.append({
+        entry = {
             "name": dest_name,
             "score": round(max(0.0, score), 1),
             "reasons": reasons,
             "transit": transit,
             "row": row_dict,
-        })
+        }
+        if fits_transit:
+            within_limit.append(entry)
+        else:
+            over_limit.append(entry)
 
-    results.sort(key=lambda r: r["score"], reverse=True)
-    return results[:top_n]
+    if within_limit:
+        within_limit.sort(key=lambda r: r["score"], reverse=True)
+        return within_limit[:top_n]
+
+    # Fallback only when ZERO destinations fit inside max_travel_hours:
+    # sort by closest travel time first, then score
+    over_limit.sort(key=lambda r: (r["row"]["est_travel_hours"], -r["score"]))
+    return over_limit[:top_n]

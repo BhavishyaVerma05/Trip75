@@ -1133,7 +1133,7 @@ def page_recommend(user, profile, gid):
     c1, c2, c3, c4 = st.columns(4)
     avg_bud = int(sum(float(p.get("budget") or 2000) for p in profs) / max(1, len(profs)))
     cap = c1.slider("Max Budget / Day (₹)", 800, 5000, max(1500, avg_bud), 100)
-    max_th = c2.slider("Max Transit Time (Hours)", 4, 40, 24, 2)
+    max_th = c2.slider("Max Transit Time (Hours)", 2, 40, 16, 1)
     t_mode = c3.selectbox("Transport Mode", distance.MODES, index=0)
     origin_override = c4.text_input("Starting City Override", ", ".join(dict.fromkeys(squad_cities)))
     origins = [c.strip() for c in origin_override.split(",") if c.strip()] or squad_cities
@@ -1160,7 +1160,12 @@ def page_recommend(user, profile, gid):
     st.session_state["top"] = top
     st.session_state["selected_transport_mode"] = t_mode
 
-    st.markdown('<div class="card-title" style="font-size: 22px; margin: 20px 0 14px;">Top 5 Distance-Ranked Matches</div>', unsafe_allow_html=True)
+    fits_any = any(t["row"].get("within_transit_limit", True) for t in top)
+    if not fits_any:
+        st.warning(f"No destinations are within {max_th} hrs from {', '.join(origins)} ({t_mode}) — showing the closest available destinations instead.")
+        st.markdown('<div class="card-title" style="font-size: 22px; margin: 16px 0 14px;">Closest Available Destinations</div>', unsafe_allow_html=True)
+    else:
+        st.markdown(f'<div class="card-title" style="font-size: 22px; margin: 20px 0 14px;">Top {len(top)} Matches Within {max_th}h Transit</div>', unsafe_allow_html=True)
     for i, t in enumerate(top, 1):
         row = t["row"]
         tr = t.get("transit", {})
