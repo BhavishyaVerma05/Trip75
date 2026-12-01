@@ -114,9 +114,15 @@ def _lookup(city: str):
             return coord
     return None
 
-def km_between(origin: str, destination: str) -> int | None:
+def register_coords(name: str, lat: float, lon: float):
+    """Cache coordinates in memory for newly added destinations."""
+    if name and lat is not None and lon is not None:
+        COORDS[name.strip().lower()] = (float(lat), float(lon))
+
+def km_between(origin: str, destination: str, dest_coords: tuple | None = None) -> int | None:
     """Estimated road/rail distance in km using Haversine × 1.22 route factor."""
-    c1, c2 = _lookup(origin), _lookup(destination)
+    c1 = _lookup(origin)
+    c2 = dest_coords if dest_coords else _lookup(destination)
     if not c1 or not c2:
         return None
     lat1, lon1 = map(math.radians, c1)
@@ -127,9 +133,9 @@ def km_between(origin: str, destination: str) -> int | None:
     factor = 1.0 if destination.strip().lower() == "andaman" else 1.22
     return max(10, round(great_circle * factor))
 
-def major_city_distances(destination: str) -> dict:
+def major_city_distances(destination: str, dest_coords: tuple | None = None) -> dict:
     """Return {City: km} for all 7 major Indian cities."""
-    return {city: km_between(city, destination) for city in MAJOR_CITIES}
+    return {city: km_between(city, destination, dest_coords=dest_coords) for city in MAJOR_CITIES}
 
 def recommend_mode(km: int | None, budget_per_day: float = 2000) -> str:
     """Pick the most practical student transport mode for a given distance."""

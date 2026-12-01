@@ -1205,49 +1205,76 @@ def page_recommend(user, profile, gid):
     season = st.selectbox("Preferred Season", ["Any Season", "Mar-Jun", "Oct-Mar", "Nov-Apr", "Sep-Mar"])
 
     # Add Destination + Manage Visited Places panels
+    ai_connected = use_ai and ai.has_api_key(api_key)
     col_add, col_vis = st.columns(2)
     with col_add:
         with st.expander("➕ Add Destination & Preferred Location"):
-            with st.form("add_dest_form"):
-                a1, a2 = st.columns(2)
-                new_name = a1.text_input("Destination Name", placeholder="e.g. Dandeli")
-                new_state = a2.text_input("State", placeholder="e.g. Karnataka")
-                a3, a4, a5 = st.columns(3)
-                new_bud = a3.number_input("Budget / Day (₹)", 500, 15000, 1500, 100)
-                new_hrs = a4.number_input("Travel Hours", 1, 48, 8, 1)
-                new_km = a5.number_input("Distance from your city (km)", 0, 4000, 0, 20)
-                new_hub = st.text_input("Nearest Station / Airport Hub", placeholder="e.g. Hubballi Jn")
-                a6, a7 = st.columns(2)
-                new_int = a6.text_input("Interests", "nature,adventure,photography")
-                new_season = a7.text_input("Best Season", "Oct-Mar")
-                a8, a9 = st.columns(2)
-                new_weather = a8.selectbox("Weather", ["sunny", "cold", "hot", "rainy"])
-                new_stay = a9.selectbox("Best Stay Style", ["dorm", "hostel", "hotel", "resort", "homestay"])
-                c_chk1, c_chk2 = st.columns(2)
-                is_pref = c_chk1.checkbox("⭐ Suggest as Preferred Location", value=True)
-                is_gem = c_chk2.checkbox("✨ Tag as Hidden Gem", value=True)
+            if ai_connected:
+                st.caption("🤖 Google AI connected — only enter Place Name & State / Nearest Station; budget, weather, attractions & city distances are pulled automatically.")
+                with st.form("add_dest_ai_form"):
+                    new_name = st.text_input("Place Name", placeholder="e.g. Dandeli, Kalimpong, Matheran")
+                    a1, a2 = st.columns(2)
+                    new_state = a1.text_input("State (optional)", placeholder="e.g. Karnataka")
+                    new_hub = a2.text_input("Nearest Station / Airport (optional)", placeholder="e.g. Hubballi Jn")
+                    is_pref = st.checkbox("⭐ Suggest as Preferred Location", value=True)
+                    if st.form_submit_button("🌐 Auto-Fetch & Save Destination →", use_container_width=True):
+                        if not new_name.strip():
+                            st.error("Please enter a Place Name.")
+                        else:
+                            with st.spinner(f"Fetching {new_name} info & distances via internet + Google AI..."):
+                                details = ai.fetch_destination_details(
+                                    new_name, new_state, new_hub,
+                                    starting_city=origins[0] if origins else "Bangalore",
+                                    api_key=api_key,
+                                )
+                                details["preferred"] = is_pref
+                                ok, msg = recommendation.add_destination(details)
+                            if ok:
+                                st.success(msg)
+                                st.rerun()
+                            else:
+                                st.error(msg)
+            else:
+                with st.form("add_dest_form"):
+                    a1, a2 = st.columns(2)
+                    new_name = a1.text_input("Destination Name", placeholder="e.g. Dandeli")
+                    new_state = a2.text_input("State", placeholder="e.g. Karnataka")
+                    a3, a4, a5 = st.columns(3)
+                    new_bud = a3.number_input("Budget / Day (₹)", 500, 15000, 1500, 100)
+                    new_hrs = a4.number_input("Travel Hours", 1, 48, 8, 1)
+                    new_km = a5.number_input("Distance from your city (km)", 0, 4000, 0, 20)
+                    new_hub = st.text_input("Nearest Station / Airport Hub", placeholder="e.g. Hubballi Jn")
+                    a6, a7 = st.columns(2)
+                    new_int = a6.text_input("Interests", "nature,adventure,photography")
+                    new_season = a7.text_input("Best Season", "Oct-Mar")
+                    a8, a9 = st.columns(2)
+                    new_weather = a8.selectbox("Weather", ["sunny", "cold", "hot", "rainy"])
+                    new_stay = a9.selectbox("Best Stay Style", ["dorm", "hostel", "hotel", "resort", "homestay"])
+                    c_chk1, c_chk2 = st.columns(2)
+                    is_pref = c_chk1.checkbox("⭐ Suggest as Preferred Location", value=True)
+                    is_gem = c_chk2.checkbox("✨ Tag as Hidden Gem", value=True)
 
-                if st.form_submit_button("Save to Destinations CSV →", use_container_width=True):
-                    ok, msg = recommendation.add_destination({
-                        "name": new_name,
-                        "state": new_state,
-                        "budget_per_day": new_bud,
-                        "travel_hours": new_hrs,
-                        "distance_km": new_km if new_km > 0 else None,
-                        "starting_city": origins[0] if origins else "",
-                        "nearest_hub": new_hub,
-                        "interests": new_int,
-                        "best_season": new_season,
-                        "weather": new_weather,
-                        "accommodation": new_stay,
-                        "preferred": is_pref,
-                        "hidden_gem": is_gem,
-                    })
-                    if ok:
-                        st.success(msg)
-                        st.rerun()
-                    else:
-                        st.error(msg)
+                    if st.form_submit_button("Save to Destinations CSV →", use_container_width=True):
+                        ok, msg = recommendation.add_destination({
+                            "name": new_name,
+                            "state": new_state,
+                            "budget_per_day": new_bud,
+                            "travel_hours": new_hrs,
+                            "distance_km": new_km if new_km > 0 else None,
+                            "starting_city": origins[0] if origins else "",
+                            "nearest_hub": new_hub,
+                            "interests": new_int,
+                            "best_season": new_season,
+                            "weather": new_weather,
+                            "accommodation": new_stay,
+                            "preferred": is_pref,
+                            "hidden_gem": is_gem,
+                        })
+                        if ok:
+                            st.success(msg)
+                            st.rerun()
+                        else:
+                            st.error(msg)
 
     visited = db.visited_list(scope_key)
     with col_vis:

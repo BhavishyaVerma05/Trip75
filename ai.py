@@ -23,37 +23,36 @@ def _get_key(api_key: str = "") -> str:
 def has_api_key(api_key: str = "") -> bool:
     return bool(_get_key(api_key))
 
-def _client(api_key: str = "", json_mode: bool = False):
-    """Return a Gemini GenerativeModel or None if no key is configured."""
+MODELS = ("gemini-3.1-flash-lite-preview", "gemini-3-flash-preview", "gemini-flash-latest")
+
+def _generate(prompt: str, api_key: str = "", json_mode: bool = False) -> str:
+    """Try active Gemini Flash models in order; return text or '' on failure."""
     key = _get_key(api_key)
     if not key:
-        return None
+        return ""
     try:
         import google.generativeai as genai
         genai.configure(api_key=key)
         cfg = {"response_mime_type": "application/json"} if json_mode else None
-        for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+        for model_name in MODELS:
             try:
-                return genai.GenerativeModel(model_name, generation_config=cfg)
+                model = genai.GenerativeModel(model_name, generation_config=cfg)
+                resp = model.generate_content(prompt, request_options={"timeout": 20})
+                text = (resp.text or "").strip()
+                if text:
+                    return text
             except Exception:
                 continue
-        return None
+        return ""
     except Exception:
-        return None
+        return ""
 
 def ask(prompt: str, fallback: str, use_ai: bool = True, api_key: str = "") -> str:
     """Send prompt to Gemini when enabled, otherwise return deterministic fallback."""
     if not use_ai:
         return fallback
-    model = _client(api_key=api_key)
-    if model is None:
-        return fallback
-    try:
-        resp = model.generate_content(prompt)
-        text = (resp.text or "").strip()
-        return text if text else fallback
-    except Exception:
-        return fallback
+    text = _generate(prompt, api_key=api_key, json_mode=False)
+    return text if text else fallback
 
 # ---- Feature-specific helpers (With AI + Without AI) ----
 
@@ -198,8 +197,7 @@ def plan_full_trip(members: list, dest: dict, days: int,
     if not use_ai:
         return base
 
-    model = _client(api_key=api_key, json_mode=True)
-    if model is None:
+    if not _get_key(api_key):
         base["mode_used"] = "Offline Python Planner (Add GEMINI_API_KEY for Google AI Agent)"
         return base
 
@@ -260,8 +258,8 @@ Return ONLY valid JSON with this exact schema:
 Ensure Day 1 reflects arrival by {transit['recommended_mode']} (~{transit['avg_hours']}h) and Day {days} reflects return departure. Include 3 hotels and exactly {days} days.
 """
     try:
-        resp = model.generate_content(prompt)
-        data = _extract_json(resp.text or "")
+        raw = _generate(prompt, api_key=api_key, json_mode=True)
+        data = _extract_json(raw) if raw else None
         if not data or not isinstance(data.get("days"), list):
             return base
 
@@ -277,6 +275,127 @@ Ensure Day 1 reflects arrival by {transit['recommended_mode']} (~{transit['avg_h
             base["days"] = data["days"]
         if isinstance(data.get("packing"), list) and data["packing"]:
             base["packing"] = data["packing"]
+        return base
+    except Exception:
+        return base
+
+# ---- Internet + Google AI Destination Enrichment ----
+
+def _web_lookup_place(name: str, state: str = "") -> dict:
+    """Pull live coordinates & short summary from OpenStreetMap + Wikipedia."""
+    info = {"lat": None, "lon": None, "display": "", "summary": ""}
+    try:
+        import requests
+        headers = {"User-Agent": "Trip75StudentTravelApp/1.0"}
+        q = f"{name}, {state}, India" if state else f"{name}, India"
+        r = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": q, "format": "json", "limit": 1},
+            headers=headers,
+            timeout=5,
+        )
+        if r.ok and r.json():
+            hit = r.json()[0]
+            info["lat"] = float(hit["lat"])
+            info["lon"] = float(hit["lon"])
+            info["display"] = str(hit.get("display_name", ""))
+    except Exception:
+        pass
+
+    try:
+        import requests
+        slug = name.strip().replace(" ", "_")
+        w = requests.get(
+            f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}",
+            headers={"User-Agent": "Trip75StudentTravelApp/1.0"},
+            timeout=5,
+        )
+        if w.ok:
+            info["summary"] = str(w.json().get("extract", ""))[:500]
+    except Exception:
+        pass
+
+    return info
+
+def fetch_destination_details(name: str, state: str = "", nearest_hub: str = "",
+                              starting_city: str = "Bangalore", api_key: str = "") -> dict:
+    """Use internet lookup (OSM + Wikipedia) + Google Gemini AI to auto-fill all destination fields."""
+    web = _web_lookup_place(name, state)
+    base = {
+        "name": name.strip(),
+        "state": state.strip() or "India",
+        "nearest_hub": nearest_hub.strip() or f"{name.strip()} Bus/Rail Hub",
+        "budget_per_day": 1500,
+        "travel_hours": 10,
+        "interests": "nature,photography,culture",
+        "food_suitability": "veg,non-veg",
+        "accommodation": "homestay",
+        "activities": "sightseeing,local-food,walking-tours",
+        "attractions": f"{name.strip()} Viewpoint,Local Market",
+        "weather": "cold",
+        "best_season": "Oct-Mar",
+        "safety": 4,
+        "hidden_gem": True,
+        "lat": web["lat"],
+        "lon": web["lon"],
+        "starting_city": starting_city,
+    }
+
+    if not _get_key(api_key):
+        return base
+
+    prompt = f"""
+You are a travel data curator for Indian college students. Fill structured metadata for the destination below using the live web context and your knowledge.
+
+INPUT:
+- Place Name: {name}
+- User-provided State (may be blank): {state}
+- User-provided Nearest Station/Airport (may be blank): {nearest_hub}
+- Squad Starting City: {starting_city}
+- OpenStreetMap Lookup: {web['display']} (lat={web['lat']}, lon={web['lon']})
+- Wikipedia Summary: {web['summary']}
+
+Return ONLY valid JSON with these exact keys:
+{{
+  "state": "Indian state or UT name",
+  "nearest_hub": "Closest major railway station / airport / bus hub",
+  "budget_per_day": 1500,
+  "travel_hours": 10,
+  "interests": "comma-separated lowercase tags from: beach,mountains,adventure,nature,photography,culture,history,food,spirituality,party",
+  "food_suitability": "veg,non-veg or veg,veg-only or veg,veg-friendly",
+  "accommodation": "one of: dorm, hostel, hotel, resort, homestay",
+  "activities": "2-3 comma-separated activities e.g. trekking,kayaking,cafes",
+  "attractions": "2-3 comma-separated top attractions",
+  "weather": "one of: sunny, cold, hot, rainy",
+  "best_season": "e.g. Oct-Mar or Mar-Jun",
+  "safety": 4,
+  "hidden_gem": true,
+  "lat": 15.0,
+  "lon": 74.0
+}}
+Respect user-provided state or nearest_hub if non-empty. Keep budget_per_day realistic for Indian college students (INR).
+"""
+    try:
+        raw = _generate(prompt, api_key=api_key, json_mode=True)
+        data = _extract_json(raw) if raw else None
+        if not data:
+            return base
+        for k in ("state", "nearest_hub", "interests", "food_suitability",
+                  "accommodation", "activities", "attractions", "weather", "best_season"):
+            if data.get(k):
+                base[k] = str(data[k]).strip()
+        if state.strip():
+            base["state"] = state.strip()
+        if nearest_hub.strip():
+            base["nearest_hub"] = nearest_hub.strip()
+        for k in ("budget_per_day", "travel_hours", "safety"):
+            if data.get(k) is not None:
+                base[k] = int(float(data[k]))
+        if "hidden_gem" in data:
+            base["hidden_gem"] = bool(data["hidden_gem"])
+        if base["lat"] is None and data.get("lat") is not None and data.get("lon") is not None:
+            base["lat"] = float(data["lat"])
+            base["lon"] = float(data["lon"])
         return base
     except Exception:
         return base

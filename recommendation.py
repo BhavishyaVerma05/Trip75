@@ -226,8 +226,18 @@ def add_destination(dest: dict) -> tuple[bool, str]:
         "preferred": "yes" if dest.get("preferred", True) else "no",
     }
 
+    # Register coordinates if supplied (e.g. pulled via OpenStreetMap / Gemini)
+    coords = None
+    if dest.get("lat") is not None and dest.get("lon") is not None:
+        try:
+            lat, lon = float(dest["lat"]), float(dest["lon"])
+            distance.register_coords(name, lat, lon)
+            coords = (lat, lon)
+        except (ValueError, TypeError):
+            coords = None
+
     # Populate major-city distances via coordinates if known, or from user's provided km
-    dists = distance.major_city_distances(name)
+    dists = distance.major_city_distances(name, dest_coords=coords)
     for city, km in dists.items():
         key = f"dist_{city.lower()}_km"
         if km is not None:
