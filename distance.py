@@ -90,6 +90,12 @@ COORDS = {
     "gangtok": (27.3314, 88.6138),
     "tawang": (27.5861, 91.8594),
     "rann of kutch": (23.7337, 69.8597),
+    "chopta": (30.4760, 79.2116),
+    "kausani": (29.8445, 79.6039),
+    "gandikota": (14.8153, 78.2869),
+    "majuli": (26.9500, 94.1667),
+    "valparai": (10.3269, 76.9512),
+    "bhandardara": (19.5345, 73.7600),
 }
 
 MODES = ["Auto", "Train", "Bus", "Flight", "Roadtrip / Car"]

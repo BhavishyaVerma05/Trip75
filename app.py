@@ -681,8 +681,8 @@ def render_auth_view():
                 <span class="stat-tag amber">CURATED SPOTS</span>
                 <span style="font-size: 20px;">🧭</span>
             </div>
-            <div style="font-size: 18px; font-weight: 700; color: #FFFFFF; margin-bottom: 6px;">50 Student Destinations</div>
-            <div style="font-size: 13px; color: #9CA3AF; line-height: 1.5;">From Goa beach clubs to Spiti & Kasol treks, ranked with real city distances.</div>
+            <div style="font-size: 18px; font-weight: 700; color: #FFFFFF; margin-bottom: 6px;">56+ Student Destinations</div>
+            <div style="font-size: 13px; color: #9CA3AF; line-height: 1.5;">Popular hubs + quiet hidden gems, ranked with real city distances.</div>
         </div>
     </div>
     """, unsafe_allow_html=True)
@@ -1116,13 +1116,77 @@ def page_group(user, profile):
 # ─────────────────────────────────────────────────────────────────────────────
 # PAGE: DESTINATION RECOMMENDATIONS
 # ─────────────────────────────────────────────────────────────────────────────
+def _render_dest_card(t: dict, rank_label: str, scope_key: str, key_prefix: str, is_gem: bool = False):
+    """Render a destination recommendation card with Plan, Vote, and Visited/Remove actions."""
+    row = t["row"]
+    tr = t.get("transit", {})
+    reasons_html = "".join(
+        f'<span class="pill-tag {"purple" if "Hidden Gem" in r else ("amber" if "Preferred" in r else "cyan")}">{r}</span>'
+        for r in t["reasons"]
+    )
+    city_pills = "".join(
+        f'<span class="pill-tag purple">{c["city"]}: {c["km"] or "?"} km (~{c["hours"]}h {c["mode"]} · ₹{c["round_trip_cost"]})</span>'
+        for c in tr.get("per_city", [])
+    )
+    km_txt = f"{tr['avg_km']} km" if tr.get("avg_km") else "—"
+    hub = row.get("nearest_hub", "Major Transit Hub")
+    major_dist_str = " · ".join(
+        f"{city}: {row.get(f'dist_{city.lower()}_km') or '—'} km"
+        for city in ["Delhi", "Mumbai", "Bangalore", "Hyderabad", "Pune", "Kolkata"]
+    )
+    border_style = "border-color: rgba(168, 85, 247, 0.35);" if is_gem else ""
+    gem_tag = '<span class="pill-tag purple">✨ HIDDEN GEM</span>' if is_gem else ""
+    pref_tag = '<span class="pill-tag amber">⭐ PREFERRED</span>' if t.get("is_preferred") else ""
+
+    st.markdown(f"""
+    <div class="dest-card" style="{border_style}">
+        <div class="dest-badge-rank">{rank_label}</div>
+        <div class="dest-header">
+            <div>
+                <div class="dest-state">{row['state'].upper()} · HUB: {hub}</div>
+                <div class="dest-name">{t['name']} {gem_tag} {pref_tag}</div>
+            </div>
+            <div class="dest-score">{t['score']}% MATCH</div>
+        </div>
+        <div style="margin: 10px 0;">{reasons_html}</div>
+        <div style="margin: 6px 0;">{city_pills}</div>
+        <div style="font-size: 12px; color: #9CA3AF; margin-top: 8px;">
+            🗺️ <b>Distances from major cities:</b> {major_dist_str}
+        </div>
+        <div class="dest-meta-row">
+            <div>📏 <b>{km_txt}</b> avg distance</div>
+            <div>🚆 <b>{tr.get('recommended_mode', 'Train')}</b> (~{tr.get('avg_hours', row['travel_hours'])} hrs · ~{utils.money(tr.get('avg_round_trip_cost', 1500))} RT)</div>
+            <div>💰 <b>{utils.money(row['budget_per_day'])}</b> / day</div>
+            <div>🌤️ Weather: <b>{str(row['weather']).capitalize()}</b></div>
+            <div>📅 Season: <b>{row['best_season']}</b></div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    c_a1, c_a2, c_a3 = st.columns([1, 1, 1])
+    with c_a1:
+        if st.button(f"🤖 Plan Trip", key=f"btn_itin_{key_prefix}", use_container_width=True):
+            st.session_state["selected_dest_name"] = t["name"]
+            set_nav_page("Itinerary")
+    with c_a2:
+        if st.button(f"🗳️ Vote", key=f"btn_vote_{key_prefix}", use_container_width=True):
+            st.session_state["selected_dest_name"] = t["name"]
+            set_nav_page("Vote")
+    with c_a3:
+        if st.button(f"✓ Visited · Remove", key=f"btn_visit_{key_prefix}", use_container_width=True):
+            db.mark_visited(scope_key, t["name"])
+            st.success(f"Marked '{t['name']}' as visited and removed from recommendations.")
+            st.rerun()
+
 def page_recommend(user, profile, gid):
     use_ai, api_key = _ai_cfg()
+    scope_key = f"group:{gid}" if gid else f"user:{user['id']}"
+
     st.markdown("""
     <div class="art-header-wrap">
         <div class="art-chip">🧭 DISTANCE-AWARE DISCOVERY</div>
         <div class="art-title">Curated <span class="grad">Squad Destinations</span></div>
-        <div class="art-subtitle">Ranked across 50 Indian spots using real distance (km) from your squad's starting cities, major-city distances, transit mode, and budget.</div>
+        <div class="art-subtitle">Top 6 squad matches + 2 quiet Hidden Gems (8 picks total), filtered by transit hours, distance, and visited history.</div>
     </div>
     """, unsafe_allow_html=True)
 
@@ -1140,6 +1204,64 @@ def page_recommend(user, profile, gid):
 
     season = st.selectbox("Preferred Season", ["Any Season", "Mar-Jun", "Oct-Mar", "Nov-Apr", "Sep-Mar"])
 
+    # Add Destination + Manage Visited Places panels
+    col_add, col_vis = st.columns(2)
+    with col_add:
+        with st.expander("➕ Add Destination & Preferred Location"):
+            with st.form("add_dest_form"):
+                a1, a2 = st.columns(2)
+                new_name = a1.text_input("Destination Name", placeholder="e.g. Dandeli")
+                new_state = a2.text_input("State", placeholder="e.g. Karnataka")
+                a3, a4, a5 = st.columns(3)
+                new_bud = a3.number_input("Budget / Day (₹)", 500, 15000, 1500, 100)
+                new_hrs = a4.number_input("Travel Hours", 1, 48, 8, 1)
+                new_km = a5.number_input("Distance from your city (km)", 0, 4000, 0, 20)
+                new_hub = st.text_input("Nearest Station / Airport Hub", placeholder="e.g. Hubballi Jn")
+                a6, a7 = st.columns(2)
+                new_int = a6.text_input("Interests", "nature,adventure,photography")
+                new_season = a7.text_input("Best Season", "Oct-Mar")
+                a8, a9 = st.columns(2)
+                new_weather = a8.selectbox("Weather", ["sunny", "cold", "hot", "rainy"])
+                new_stay = a9.selectbox("Best Stay Style", ["dorm", "hostel", "hotel", "resort", "homestay"])
+                c_chk1, c_chk2 = st.columns(2)
+                is_pref = c_chk1.checkbox("⭐ Suggest as Preferred Location", value=True)
+                is_gem = c_chk2.checkbox("✨ Tag as Hidden Gem", value=True)
+
+                if st.form_submit_button("Save to Destinations CSV →", use_container_width=True):
+                    ok, msg = recommendation.add_destination({
+                        "name": new_name,
+                        "state": new_state,
+                        "budget_per_day": new_bud,
+                        "travel_hours": new_hrs,
+                        "distance_km": new_km if new_km > 0 else None,
+                        "starting_city": origins[0] if origins else "",
+                        "nearest_hub": new_hub,
+                        "interests": new_int,
+                        "best_season": new_season,
+                        "weather": new_weather,
+                        "accommodation": new_stay,
+                        "preferred": is_pref,
+                        "hidden_gem": is_gem,
+                    })
+                    if ok:
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+    visited = db.visited_list(scope_key)
+    with col_vis:
+        with st.expander(f"✅ Visited / Removed Places ({len(visited)})"):
+            if not visited:
+                st.caption("No destinations marked as visited yet. Click '✓ Visited · Remove' on any card to exclude it.")
+            else:
+                for v_name in visited:
+                    vc1, vc2 = st.columns([3, 1.4])
+                    vc1.markdown(f"<div style='padding:6px 0; color:#D1D5DB;'>✓ <b>{v_name}</b></div>", unsafe_allow_html=True)
+                    if vc2.button("↩️ Restore", key=f"restore_{v_name}", use_container_width=True):
+                        db.unmark_visited(scope_key, v_name)
+                        st.rerun()
+
     interests = set()
     for p in profs:
         raw_int = str(p.get("interests", "beach,nature")).split(",")
@@ -1156,80 +1278,49 @@ def page_recommend(user, profile, gid):
         "transport_mode": t_mode,
     }
 
-    top = recommendation.rank(group_prefs, 5)
-    st.session_state["top"] = top
+    ranked = recommendation.rank_with_gems(group_prefs, top_n=6, gem_n=2, exclude=visited)
+    main_picks = ranked["main"]
+    gem_picks = ranked["gems"]
+    all_picks = ranked["all"]
+
+    st.session_state["top"] = all_picks
     st.session_state["selected_transport_mode"] = t_mode
 
-    fits_any = any(t["row"].get("within_transit_limit", True) for t in top)
-    if not fits_any:
-        st.warning(f"No destinations are within {max_th} hrs from {', '.join(origins)} ({t_mode}) — showing the closest available destinations instead.")
-        st.markdown('<div class="card-title" style="font-size: 22px; margin: 16px 0 14px;">Closest Available Destinations</div>', unsafe_allow_html=True)
-    else:
-        st.markdown(f'<div class="card-title" style="font-size: 22px; margin: 20px 0 14px;">Top {len(top)} Matches Within {max_th}h Transit</div>', unsafe_allow_html=True)
-    for i, t in enumerate(top, 1):
-        row = t["row"]
-        tr = t.get("transit", {})
-        reasons_html = "".join(f'<span class="pill-tag cyan">{r}</span>' for r in t["reasons"])
-        city_pills = "".join(
-            f'<span class="pill-tag purple">{c["city"]}: {c["km"] or "?"} km (~{c["hours"]}h {c["mode"]} · ₹{c["round_trip_cost"]})</span>'
-            for c in tr.get("per_city", [])
-        )
-        km_txt = f"{tr['avg_km']} km" if tr.get("avg_km") else "—"
-        hub = row.get("nearest_hub", "Major Transit Hub")
-        major_dist_str = " · ".join(
-            f"{city}: {row.get(f'dist_{city.lower()}_km', '?')} km"
-            for city in ["Delhi", "Mumbai", "Bangalore", "Hyderabad", "Pune", "Kolkata"]
-        )
-        st.markdown(f"""
-        <div class="dest-card">
-            <div class="dest-badge-rank">0{i}</div>
-            <div class="dest-header">
-                <div>
-                    <div class="dest-state">{row['state'].upper()} · HUB: {hub}</div>
-                    <div class="dest-name">{t['name']}</div>
-                </div>
-                <div class="dest-score">{t['score']}% MATCH</div>
-            </div>
-            <div style="margin: 10px 0;">{reasons_html}</div>
-            <div style="margin: 6px 0;">{city_pills}</div>
-            <div style="font-size: 12px; color: #9CA3AF; margin-top: 8px;">
-                🗺️ <b>Distances from major cities:</b> {major_dist_str}
-            </div>
-            <div class="dest-meta-row">
-                <div>📏 <b>{km_txt}</b> avg distance</div>
-                <div>🚆 <b>{tr.get('recommended_mode', 'Train')}</b> (~{tr.get('avg_hours', row['travel_hours'])} hrs · ~{utils.money(tr.get('avg_round_trip_cost', 1500))} RT)</div>
-                <div>💰 <b>{utils.money(row['budget_per_day'])}</b> / day</div>
-                <div>🌤️ Weather: <b>{row['weather'].capitalize()}</b></div>
-                <div>📅 Season: <b>{row['best_season']}</b></div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
+    if not all_picks:
+        st.warning("All destinations are currently marked as visited! Restore one above to see recommendations.")
+        return
 
-        col_act1, col_act2 = st.columns([1, 1])
-        with col_act1:
-            if st.button(f"🤖 Plan Full Trip for {t['name']}", key=f"btn_itin_{i}"):
-                st.session_state["selected_dest_name"] = t["name"]
-                set_nav_page("Itinerary")
-        with col_act2:
-            if st.button(f"🗳️ Vote for {t['name']}", key=f"btn_vote_{i}"):
-                st.session_state["selected_dest_name"] = t["name"]
-                set_nav_page("Vote")
+    if not ranked["fits_transit"]:
+        st.warning(f"No destinations are within {max_th} hrs from {', '.join(origins)} ({t_mode}) — showing the closest available destinations instead.")
+        st.markdown(f'<div class="card-title" style="font-size: 22px; margin: 16px 0 14px;">Top {len(main_picks)} Closest Matches</div>', unsafe_allow_html=True)
+    else:
+        st.markdown(f'<div class="card-title" style="font-size: 22px; margin: 20px 0 14px;">Top {len(main_picks)} Matches Within {max_th}h Transit</div>', unsafe_allow_html=True)
+
+    for i, t in enumerate(main_picks, 1):
+        _render_dest_card(t, f"0{i}", scope_key, f"main_{i}", is_gem=t.get("is_hidden_gem", False))
+
+    if gem_picks:
+        st.markdown('<hr style="border-color: rgba(255,255,255,0.08); margin: 28px 0;">', unsafe_allow_html=True)
+        st.markdown(f'<div class="card-title" style="font-size: 22px; margin-bottom: 6px;">✨ {len(gem_picks)} Hidden Gem Picks (Peaceful & Less Crowded)</div>', unsafe_allow_html=True)
+        st.markdown('<div style="font-size: 14px; color: #9CA3AF; margin-bottom: 16px;">Special offbeat destinations curated for squads who want scenic beauty without heavy tourist crowds.</div>', unsafe_allow_html=True)
+        for j, g in enumerate(gem_picks, 1):
+            _render_dest_card(g, f"💎{j}", scope_key, f"gem_{j}", is_gem=True)
 
     # Distance & AI Briefing Section (shows both AI or Offline clearly)
-    top1 = top[0]
+    top1 = all_picks[0]
     mode_tag = "Google Gemini AI Mode" if (use_ai and ai.has_api_key(api_key)) else "Offline Python Mode (No AI)"
     st.markdown(f'<div class="color-card purple-glow" style="margin-top: 24px;">', unsafe_allow_html=True)
     st.markdown(f'<div class="card-title" style="font-size: 20px;">🧭 Distance & Route Intelligence · <span style="color:#4DC5E5; font-size:15px;">{mode_tag}</span></div>', unsafe_allow_html=True)
     dist_text = ai.explain_distance(top1["transit"], top1["name"], cap, use_ai=use_ai, api_key=api_key)
-    briefing = ai.explain_recommendation(top, origins, use_ai=use_ai, api_key=api_key)
+    briefing = ai.explain_recommendation(all_picks, origins, use_ai=use_ai, api_key=api_key)
     st.markdown(f'<div style="font-size: 15px; line-height: 1.7; color: #FFFFFF; margin-bottom: 10px;"><b>Route & Distance ({top1["name"]}):</b> {dist_text}</div>', unsafe_allow_html=True)
     st.markdown(f'<div style="font-size: 15px; line-height: 1.7; color: #D1D5DB;"><b>Squad Fit Summary:</b> {briefing}</div>', unsafe_allow_html=True)
     st.markdown('</div>', unsafe_allow_html=True)
 
-    with st.expander("🗺️ Browse All 50 Destinations & Major-City Distances (km)"):
-        all_df = recommendation.load()
+    all_df = recommendation.load()
+    with st.expander(f"🗺️ Browse All {len(all_df)} Destinations & Major-City Distances (km)"):
         show_cols = [
-            "name", "state", "budget_per_day", "nearest_hub",
+            "name", "state", "budget_per_day", "hidden_gem", "preferred", "nearest_hub",
             "dist_delhi_km", "dist_mumbai_km", "dist_bangalore_km",
             "dist_hyderabad_km", "dist_pune_km", "dist_chennai_km", "dist_kolkata_km",
         ]

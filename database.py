@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS payments (
 CREATE TABLE IF NOT EXISTS votes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER, user_id INTEGER,
   destination TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS visited_destinations (
+  scope_key TEXT, destination TEXT, created_at TEXT,
+  PRIMARY KEY (scope_key, destination));
 """
 
 def get_conn():
@@ -182,3 +185,26 @@ def votes_of(group_id: int):
             (group_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+# ---------- visited / excluded destinations ----------
+def mark_visited(scope_key: str, destination: str):
+    with get_conn() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO visited_destinations (scope_key, destination, created_at) VALUES (?,?,?)",
+            (scope_key, destination.strip(), now()),
+        )
+
+def unmark_visited(scope_key: str, destination: str):
+    with get_conn() as c:
+        c.execute(
+            "DELETE FROM visited_destinations WHERE scope_key=? AND destination=?",
+            (scope_key, destination.strip()),
+        )
+
+def visited_list(scope_key: str) -> list:
+    with get_conn() as c:
+        rows = c.execute(
+            "SELECT destination FROM visited_destinations WHERE scope_key=? ORDER BY created_at DESC",
+            (scope_key,),
+        ).fetchall()
+        return [r["destination"] for r in rows]
